@@ -83,6 +83,8 @@ public:
   // IPrimaryComputer overrides
   void reconfigure(uint32_t activeSides) override;
   uint32_t activeSides() override;
+  void setSwitchOnEdgeClick(bool enabled) override;
+  void setEdgeClickArmed(bool armed, uint32_t armedSides, int32_t detachThreshold) override;
   void warpCursor(int32_t x, int32_t y) override;
   uint32_t registerHotKey(KeyID key, KeyModifierMask mask) override;
   void unregisterHotKey(uint32_t id) override;

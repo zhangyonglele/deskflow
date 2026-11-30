@@ -1100,6 +1100,14 @@ L&apos;abilitazione di questa impostazione disabiliterà l&apos;interfaccia graf
         <source>Enable lock to computer at startup</source>
         <translation type="unfinished">Abilita il blocco al computer all&apos;avvio</translation>
     </message>
+    <message>
+        <source>Snap the cursor to the server screen edge and switch to the adjacent client only when left- or right-clicking. Switching from a client back to the server remains automatic.</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Snap to server &amp;edge and click (left/right) to switch to client</source>
+        <translation type="unfinished"></translation>
+    </message>
 </context>
 <context>
     <name>SettingsDialog</name>

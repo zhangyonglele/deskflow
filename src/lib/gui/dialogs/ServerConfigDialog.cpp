@@ -88,6 +88,7 @@ void ServerConfigDialog::save()
   Settings::setValue(Settings::Server::DisableLockToComputer, m_disableLockToComputer);
   Settings::setValue(Settings::Server::EnableSwitchDoubleTap, m_enableSwitchDoubleTap);
   Settings::setValue(Settings::Server::SwitchDoubleTap, m_switchDoubleTap);
+  Settings::setValue(Settings::Server::SwitchOnEdgeClick, m_switchOnEdgeClick);
   Settings::setValue(Settings::Server::RelativeMouseMoves, m_relativeMouseMoves);
   Settings::setValue(Settings::Server::Win32KeepForeground, m_win32keepForeground);
   Settings::setValue(Settings::Server::ExternalConfig, ui->groupExternalConfig->isChecked());
@@ -323,6 +324,14 @@ void ServerConfigDialog::setSwitchDelay(int delay)
   setButtonBoxEnabledButtons();
 }
 
+void ServerConfigDialog::toggleSwitchOnEdgeClick(bool enable)
+{
+  if (m_switchOnEdgeClick == enable)
+    return;
+  m_switchOnEdgeClick = enable;
+  setButtonBoxEnabledButtons();
+}
+
 void ServerConfigDialog::toggleDefaultLockToComputerState(bool state)
 {
   if (m_defaultLockToComputerState == state)
@@ -396,6 +405,7 @@ void ServerConfigDialog::loadFromConfig()
   m_switchDelay = Settings::value(Settings::Server::SwitchDelay).toInt();
   m_enableSwitchDoubleTap = Settings::value(Settings::Server::EnableSwitchDoubleTap).toBool();
   m_switchDoubleTap = Settings::value(Settings::Server::SwitchDoubleTap).toInt();
+  m_switchOnEdgeClick = Settings::value(Settings::Server::SwitchOnEdgeClick).toBool();
   m_defaultLockToComputerState = Settings::value(Settings::Server::DefaultLockToComputerState).toBool();
   m_disableLockToComputer = Settings::value(Settings::Server::DisableLockToComputer).toBool();
   m_enableClipboard = Settings::value(Settings::Server::EnableClipboard).toBool();
@@ -454,6 +464,7 @@ void ServerConfigDialog::refreshControls()
   ui->cbSwitchDoubleTap->setChecked(m_enableSwitchDoubleTap);
   ui->sbSwitchDoubleTap->setEnabled(ui->cbSwitchDoubleTap->isChecked());
   ui->sbSwitchDoubleTap->setValue(m_switchDoubleTap);
+  ui->cbSwitchOnEdgeClick->setChecked(m_switchOnEdgeClick);
   ui->widgetExternalConfigControls->setEnabled(ui->groupExternalConfig->isChecked());
   toggleExternalConfig(ui->groupExternalConfig->isChecked());
   ui->cbDefaultLockToComputerState->setChecked(m_defaultLockToComputerState);
@@ -499,6 +510,7 @@ void ServerConfigDialog::initConnections() const
   connect(
       ui->sbSwitchDoubleTap, QOverload<int>::of(&QSpinBox::valueChanged), this, &ServerConfigDialog::setSwitchDoubleTap
   );
+  connect(ui->cbSwitchOnEdgeClick, &QCheckBox::toggled, this, &ServerConfigDialog::toggleSwitchOnEdgeClick);
 
   connect(ui->cbRelativeMouseMoves, &QCheckBox::toggled, this, &ServerConfigDialog::toggleRelativeMouseMoves);
   connect(ui->cbEnableClipboard, &QCheckBox::toggled, this, &ServerConfigDialog::toggleClipboard);
@@ -535,6 +547,7 @@ void ServerConfigDialog::updateControls() const
   ui->cbSwitchDelay->setEnabled(writable);
   ui->cbWin32KeepForeground->setEnabled(writable);
   ui->cbSwitchDoubleTap->setEnabled(writable);
+  ui->cbSwitchOnEdgeClick->setEnabled(writable);
   ui->sbSwitchDoubleTap->setEnabled(writable && ui->cbSwitchDoubleTap->isChecked());
   ui->sbSwitchDelay->setEnabled(writable && ui->cbSwitchDelay->isChecked());
   ui->groupExternalConfig->setEnabled(writable);
@@ -552,6 +565,7 @@ void ServerConfigDialog::restoreFromDefaults()
   m_switchDelay = Settings::defaultValue(Settings::Server::SwitchDelay).toInt();
   m_enableSwitchDoubleTap = Settings::defaultValue(Settings::Server::EnableSwitchDoubleTap).toBool();
   m_switchDoubleTap = Settings::defaultValue(Settings::Server::SwitchDoubleTap).toInt();
+  m_switchOnEdgeClick = Settings::defaultValue(Settings::Server::SwitchOnEdgeClick).toBool();
   m_defaultLockToComputerState = Settings::defaultValue(Settings::Server::DefaultLockToComputerState).toBool();
   m_disableLockToComputer = Settings::defaultValue(Settings::Server::DisableLockToComputer).toBool();
   m_enableClipboard = Settings::defaultValue(Settings::Server::EnableClipboard).toBool();
@@ -603,6 +617,7 @@ bool ServerConfigDialog::isGeneralConfigModified() const
          m_switchDelay != Settings::value(Settings::Server::SwitchDelay).toInt() ||
          m_enableSwitchDoubleTap != Settings::value(Settings::Server::EnableSwitchDoubleTap).toBool() ||
          m_switchDoubleTap != Settings::value(Settings::Server::SwitchDoubleTap).toInt() ||
+         m_switchOnEdgeClick != Settings::value(Settings::Server::SwitchOnEdgeClick).toBool() ||
          m_relativeMouseMoves != Settings::value(Settings::Server::RelativeMouseMoves).toBool() ||
          m_win32keepForeground != Settings::value(Settings::Server::Win32KeepForeground).toBool() ||
          m_disableLockToComputer != Settings::value(Settings::Server::DisableLockToComputer).toBool() ||
@@ -622,6 +637,7 @@ bool ServerConfigDialog::isGeneralConfigDefault() const
          m_switchDelay == Settings::defaultValue(Settings::Server::SwitchDelay).toInt() &&
          m_enableSwitchDoubleTap == Settings::defaultValue(Settings::Server::EnableSwitchDoubleTap).toBool() &&
          m_switchDoubleTap == Settings::defaultValue(Settings::Server::SwitchDoubleTap).toInt() &&
+         m_switchOnEdgeClick == Settings::defaultValue(Settings::Server::SwitchOnEdgeClick).toBool() &&
          m_relativeMouseMoves == Settings::defaultValue(Settings::Server::RelativeMouseMoves).toBool() &&
          m_win32keepForeground == Settings::defaultValue(Settings::Server::Win32KeepForeground).toBool() &&
          m_disableLockToComputer == Settings::defaultValue(Settings::Server::DisableLockToComputer).toBool() &&

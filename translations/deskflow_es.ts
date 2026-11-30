@@ -1100,6 +1100,14 @@ Al habilitar esta opción, se deshabilitará la interfaz gráfica de usuario (GU
         <source>Enable lock to computer at startup</source>
         <translation type="unfinished">Activar el bloqueo del ordenador al iniciar</translation>
     </message>
+    <message>
+        <source>Snap the cursor to the server screen edge and switch to the adjacent client only when left- or right-clicking. Switching from a client back to the server remains automatic.</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Snap to server &amp;edge and click (left/right) to switch to client</source>
+        <translation type="unfinished"></translation>
+    </message>
 </context>
 <context>
     <name>SettingsDialog</name>

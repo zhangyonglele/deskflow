@@ -25,10 +25,8 @@
 #include "server/ClientProxyUnknown.h"
 #include "server/PrimaryClient.h"
 
-#ifdef _WIN32
 #include <algorithm>
 #include <array>
-#endif
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
@@ -212,6 +210,9 @@ bool Server::setConfig(const ServerConfig &config)
   // close clients that are connected but being dropped from the
   // configuration.
   closeClients(config);
+
+  // reset any armed edge-click target before applying updated configuration
+  clearEdgeClickState();
 
   // cut over
   processOptions();
@@ -440,6 +441,10 @@ void Server::switchComputer(BaseClientProxy *dst, int32_t x, int32_t y, bool for
 
   // stop waiting to switch
   stopSwitch();
+
+  if (dst == m_primaryClient) {
+    m_swallowButtonUp = kButtonNone;
+  }
 
   // record new position
   m_x = x;
@@ -829,28 +834,12 @@ bool Server::isSwitchOkay(
     preventSwitch = true;
   }
 
-  // are we in a locked corner?  first check if computer has the option set
-  // and, if not, check the global options.
-  const Config::ScreenOptions *options = m_config->getOptions(getName(m_active));
-  if (options == nullptr || !options->contains(kOptionComputerSwitchCorners)) {
-    options = m_config->getOptions("");
-  }
-  if (options != nullptr && options->contains(kOptionComputerSwitchCorners)) {
-    // get corner mask and size
-    Config::ScreenOptions::const_iterator i = options->find(kOptionComputerSwitchCorners);
-    auto corners = static_cast<uint32_t>(i->second);
-    i = options->find(kOptionComputerSwitchCornerSize);
-    int32_t size = 0;
-    if (i != options->end()) {
-      size = i->second;
-    }
-    // see if we're in a locked corner
-    if ((getCorner(m_active, xActive, yActive, size) & corners) != 0) {
-      // yep, no switching
-      LOG_VERBOSE("locked in corner");
-      preventSwitch = true;
-      stopSwitch();
-    }
+  // are we in a locked corner?
+  if (isInLockedCorner(m_active, xActive, yActive)) {
+    // yep, no switching
+    LOG_VERBOSE("locked in corner");
+    preventSwitch = true;
+    stopSwitch();
   }
 
   // ignore if mouse is locked to computer and don't try to switch later
@@ -867,6 +856,51 @@ void Server::noSwitch(int32_t x, int32_t y)
 {
   armSwitchTwoTap(x, y);
   stopSwitchWait();
+
+  if (m_edgeClickArmed && m_active == m_primaryClient) {
+    if (isLockedToComputer()) {
+      clearEdgeClickState();
+      return;
+    }
+
+    int32_t ax;
+    int32_t ay;
+    int32_t aw;
+    int32_t ah;
+    m_primaryClient->getShape(ax, ay, aw, ah);
+    const int32_t threshold = getEdgeClickDetachThreshold();
+
+    bool detached = false;
+    int32_t px = x;
+    int32_t py = y;
+    switch (m_edgeClickDir) {
+      using enum Direction;
+    case Left:
+      detached = (x >= ax + threshold);
+      px = ax;
+      break;
+    case Right:
+      detached = (x < ax + aw - threshold);
+      px = ax + aw - 1;
+      break;
+    case Top:
+      detached = (y >= ay + threshold);
+      py = ay;
+      break;
+    case Bottom:
+      detached = (y < ay + ah - threshold);
+      py = ay + ah - 1;
+      break;
+    case NoDirection:
+    default:
+      detached = true;
+      break;
+    }
+
+    if (detached || isInLockedCorner(m_primaryClient, px, py)) {
+      clearEdgeClickState();
+    }
+  }
 }
 
 void Server::stopSwitch()
@@ -877,6 +911,7 @@ void Server::stopSwitch()
     stopSwitchTwoTap();
     stopSwitchWait();
   }
+  clearEdgeClickState();
 }
 
 void Server::startSwitchTwoTap()
@@ -1027,6 +1062,80 @@ uint32_t Server::getCorner(const BaseClientProxy *client, int32_t x, int32_t y, 
   return s_noCornerMask;
 }
 
+bool Server::isInLockedCorner(const BaseClientProxy *client, int32_t x, int32_t y) const
+{
+  // first check if computer has the option set and, if not, check the global options.
+  const Config::ScreenOptions *options = m_config->getOptions(getName(client));
+  if (options == nullptr || !options->contains(kOptionComputerSwitchCorners)) {
+    options = m_config->getOptions("");
+  }
+  if (options != nullptr && options->contains(kOptionComputerSwitchCorners)) {
+    auto i = options->find(kOptionComputerSwitchCorners);
+    auto corners = static_cast<uint32_t>(i->second);
+    i = options->find(kOptionComputerSwitchCornerSize);
+    int32_t size = 0;
+    if (i != options->end()) {
+      size = i->second;
+    }
+    return (getCorner(client, x, y, size) & corners) != 0;
+  }
+  return false;
+}
+
+uint32_t Server::directionToMask(Direction dir)
+{
+  using enum Direction;
+  using enum DirectionMask;
+  switch (dir) {
+  case Left:
+    return static_cast<uint32_t>(LeftMask);
+  case Right:
+    return static_cast<uint32_t>(RightMask);
+  case Top:
+    return static_cast<uint32_t>(TopMask);
+  case Bottom:
+    return static_cast<uint32_t>(BottomMask);
+  case NoDirection:
+  default:
+    return 0;
+  }
+}
+
+int32_t Server::getEdgeClickDetachThreshold() const
+{
+  return std::max(m_primaryClient->getJumpZoneSize(), kEdgeClickDetachThreshold);
+}
+
+void Server::armEdgeClick(BaseClientProxy *dst, Direction dir, int32_t x, int32_t y)
+{
+  const bool stateChanged = (!m_edgeClickArmed || m_edgeClickDir != dir);
+  m_edgeClickArmed = true;
+  m_edgeClickTarget = dst;
+  m_edgeClickDir = dir;
+  m_edgeClickTargetX = x;
+  m_edgeClickTargetY = y;
+
+  if (stateChanged) {
+    LOG_DEBUG("armed edge-click switch on %s toward \"%s\"", Config::dirName(dir), getName(dst).c_str());
+    m_primaryClient->setEdgeClickArmed(true, directionToMask(dir), getEdgeClickDetachThreshold());
+  }
+}
+
+void Server::clearEdgeClickState()
+{
+  const bool wasArmed = m_edgeClickArmed;
+  m_edgeClickArmed = false;
+  m_edgeClickTarget = nullptr;
+  m_edgeClickDir = Direction::NoDirection;
+  m_edgeClickTargetX = 0;
+  m_edgeClickTargetY = 0;
+
+  if (wasArmed) {
+    LOG_DEBUG("disarmed edge-click switch");
+    m_primaryClient->setEdgeClickArmed(false, 0, getEdgeClickDetachThreshold());
+  }
+}
+
 void Server::stopRelativeMoves()
 {
   if (m_relativeMoves && m_active != m_primaryClient) {
@@ -1082,10 +1191,16 @@ void Server::processOptions()
 {
   const Config::ScreenOptions *options = m_config->getOptions("");
   if (options == nullptr) {
+    if (m_switchOnEdgeClick) {
+      m_switchOnEdgeClick = false;
+      clearEdgeClickState();
+    }
+    m_primaryClient->setSwitchOnEdgeClick(false);
     return;
   }
 
   bool newRelativeMoves = m_relativeMoves;
+  bool newSwitchOnEdgeClick = false;
   for (auto [optionId, optionValue] : *options) {
     const OptionID id = optionId;
     const OptionValue value = optionValue;
@@ -1101,6 +1216,8 @@ void Server::processOptions()
         m_switchTwoTapDelay = 0.0;
       }
       stopSwitchTwoTap();
+    } else if (id == kOptionComputerSwitchOnEdgeClick) {
+      newSwitchOnEdgeClick = (value != 0);
     } else if (id == kOptionRelativeMouseMoves) {
       newRelativeMoves = (value != 0);
     } else if (id == kOptionDefaultLockToComputerState) {
@@ -1115,15 +1232,20 @@ void Server::processOptions()
     } else if (id == kOptionClipboardSharingSize) {
       if (value <= 0) {
         m_maximumClipboardSize = 0;
-        LOG_INFO(
-            "clipboard sharing is disabled because the "
-            "maximum shared clipboard size is set to 0"
-        );
+        LOG_INFO("clipboard sharing is disabled because the "
+                 "maximum shared clipboard size is set to 0");
       } else {
         m_maximumClipboardSize = static_cast<size_t>(value);
       }
     }
   }
+  if (m_switchOnEdgeClick != newSwitchOnEdgeClick) {
+    m_switchOnEdgeClick = newSwitchOnEdgeClick;
+    if (!m_switchOnEdgeClick) {
+      clearEdgeClickState();
+    }
+  }
+  m_primaryClient->setSwitchOnEdgeClick(m_switchOnEdgeClick);
   if (m_relativeMoves && !newRelativeMoves) {
     stopRelativeMoves();
   }
@@ -1138,6 +1260,10 @@ void Server::handleShapeChanged(BaseClientProxy *client)
   }
 
   LOG_DEBUG("computer \"%s\" shape changed", getName(client).c_str());
+
+  if (client == m_primaryClient || client == m_edgeClickTarget) {
+    clearEdgeClickState();
+  }
 
   // update jump coordinate
   int32_t x;
@@ -1430,6 +1556,9 @@ void Server::handleLockCursorToComputerEvent(const Event &event)
     m_lockedToComputer = newState;
     LOG_INFO("cursor %s current computer", m_lockedToComputer ? "locked to" : "unlocked from");
 
+    if (m_lockedToComputer) {
+      clearEdgeClickState();
+    }
     m_primaryClient->reconfigure(getActivePrimarySides());
     if (!isLockedToComputerServer()) {
       stopRelativeMoves();
@@ -1484,6 +1613,7 @@ void Server::onScreensaver(bool activated)
   LOG_DEBUG("onScreenSaver %s", activated ? "activated" : "deactivated");
 
   if (activated) {
+    clearEdgeClickState();
     // save current computer and position
     m_activeSaver = m_active;
     m_xSaver = m_x;
@@ -1595,6 +1725,32 @@ void Server::onMouseDown(ButtonID id)
   LOG_VERBOSE("onMouseDown id=%d", id);
   assert(m_active != nullptr);
 
+  if (m_switchOnEdgeClick && m_active == m_primaryClient && m_edgeClickArmed &&
+      (id == kButtonLeft || id == kButtonRight)) {
+    if (m_edgeClickTarget != nullptr && m_clientSet.contains(m_edgeClickTarget) && !isLockedToComputerServer()) {
+      BaseClientProxy *target = m_edgeClickTarget;
+      const int32_t targetX = m_edgeClickTargetX;
+      const int32_t targetY = m_edgeClickTargetY;
+      LOG_DEBUG(
+          "edge-click switch triggered by button %d to \"%s\" at %d,%d", id, getName(target).c_str(), targetX, targetY
+      );
+      clearEdgeClickState();
+      m_swallowButtonUp = id;
+      switchComputer(target, targetX, targetY, false);
+      if (m_active == m_primaryClient) {
+        m_swallowButtonUp = kButtonNone;
+      }
+      return;
+    }
+    clearEdgeClickState();
+  }
+
+  // If a new press arrives for a button whose previous release was dropped
+  // (e.g. flushed during cursor warp), do not swallow the next release.
+  if (m_swallowButtonUp == id) {
+    m_swallowButtonUp = kButtonNone;
+  }
+
   // relay
   m_active->mouseDown(id);
 }
@@ -1603,6 +1759,12 @@ void Server::onMouseUp(ButtonID id)
 {
   LOG_VERBOSE("onMouseUp id=%d", id);
   assert(m_active != nullptr);
+
+  if (m_swallowButtonUp != kButtonNone && id == m_swallowButtonUp) {
+    LOG_VERBOSE("swallowing edge-click button up id=%d", id);
+    m_swallowButtonUp = kButtonNone;
+    return;
+  }
 
   // relay
   m_active->mouseUp(id);
@@ -1684,6 +1846,40 @@ bool Server::onMouseMovePrimary(int32_t x, int32_t y)
   std::array<Direction, 2> dirs = {dirh, dirv};
   std::array<int32_t, 2> xs = {xh, x};
   std::array<int32_t, 2> ys = {y, yv};
+
+  if (m_switchOnEdgeClick) {
+    bool armed = false;
+    for (int i = 0; i < 2; ++i) {
+      Direction dir = dirs.at(i);
+      if (dir == NoDirection) {
+        continue;
+      }
+      int32_t tx = xs.at(i);
+      int32_t ty = ys.at(i);
+      BaseClientProxy *newComputer = mapToNeighbor(m_active, dir, tx, ty);
+      if (newComputer == nullptr) {
+        LOG_VERBOSE("no neighbor %s", Config::dirName(dir));
+        continue;
+      }
+      if (isInLockedCorner(m_active, xc, yc)) {
+        LOG_VERBOSE("locked in corner");
+        break;
+      }
+      if (isLockedToComputer()) {
+        LOG_VERBOSE("locked to computer");
+        break;
+      }
+      armEdgeClick(newComputer, dir, tx, ty);
+      armed = true;
+      break;
+    }
+
+    if (!armed) {
+      clearEdgeClickState();
+    }
+    return false;
+  }
+
   for (int i = 0; i < 2; ++i) {
     Direction dir = dirs.at(i);
     if (dir == NoDirection) {
@@ -1938,6 +2134,10 @@ bool Server::removeClient(BaseClientProxy *client)
   m_clients.erase(getName(client));
   m_clientSet.erase(i);
 
+  if (m_edgeClickTarget == client) {
+    clearEdgeClickState();
+  }
+
   return true;
 }
 
@@ -2026,6 +2226,10 @@ void Server::removeOldClient(BaseClientProxy *client)
 
 void Server::forceLeaveClient(const BaseClientProxy *client)
 {
+  if (m_edgeClickTarget == client) {
+    clearEdgeClickState();
+  }
+
   if (const auto *active = (m_activeSaver != nullptr) ? m_activeSaver : m_active; active == client) {
     // record new position (center of primary computer)
     m_primaryClient->getCursorCenter(m_x, m_y);
@@ -2034,6 +2238,7 @@ void Server::forceLeaveClient(const BaseClientProxy *client)
     if (active == m_switchComputer) {
       stopSwitch();
     }
+    m_swallowButtonUp = kButtonNone;
 
     // don't notify active computer since it has probably already
     // disconnected.

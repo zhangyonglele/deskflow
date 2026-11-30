@@ -626,6 +626,19 @@
             </item>
            </layout>
           </item>
+          <item>
+           <widget class="QCheckBox" name="cbSwitchOnEdgeClick">
+            <property name="enabled">
+             <bool>true</bool>
+            </property>
+            <property name="toolTip">
+             <string>Snap the cursor to the server screen edge and switch to the adjacent client only when left- or right-clicking. Switching from a client back to the server remains automatic.</string>
+            </property>
+            <property name="text">
+             <string>Snap to server &amp;edge and click (left/right) to switch to client</string>
+            </property>
+           </widget>
+          </item>
          </layout>
         </widget>
        </item>
@@ -915,6 +928,7 @@ Enabling this setting will disable the server config GUI.</string>
   <tabstop>sbSwitchDelay</tabstop>
   <tabstop>cbSwitchDoubleTap</tabstop>
   <tabstop>sbSwitchDoubleTap</tabstop>
+  <tabstop>cbSwitchOnEdgeClick</tabstop>
   <tabstop>cbEnableClipboard</tabstop>
   <tabstop>sbClipboardSizeLimit</tabstop>
   <tabstop>cbHeartbeat</tabstop>

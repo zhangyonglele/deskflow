@@ -10,6 +10,7 @@
 
 #include "arch/Arch.h"
 #include "arch/ArchException.h"
+#include "base/DirectionTypes.h"
 #include "base/Event.h"
 #include "base/EventQueue.h"
 #include "base/IEventQueue.h"
@@ -36,6 +37,7 @@
 #include <AppKit/NSEvent.h>
 #include <AvailabilityMacros.h>
 #include <IOKit/hidsystem/event_status_driver.h>
+#include <algorithm>
 #include <dispatch/dispatch.h>
 #include <libproc.h>
 #include <mach-o/dyld.h>
@@ -264,6 +266,13 @@ void OSXComputer::reconfigure(uint32_t activeSides)
 uint32_t OSXComputer::activeSides()
 {
   return m_activeSides;
+}
+
+void OSXComputer::setEdgeClickArmed(bool armed, uint32_t armedSides, int32_t detachThreshold)
+{
+  m_edgeClickArmedSides.store(armed ? armedSides : 0, std::memory_order_relaxed);
+  m_edgeClickDetachThreshold.store(detachThreshold > 0 ? detachThreshold : 1, std::memory_order_relaxed);
+  m_edgeClickArmed.store(armed, std::memory_order_release);
 }
 
 void OSXComputer::warpCursor(int32_t x, int32_t y)
@@ -748,6 +757,7 @@ void OSXComputer::enable()
 
 void OSXComputer::disable()
 {
+  setEdgeClickArmed(false, 0, 1);
   showCursor();
 
   // FIXME -- stop watching jump zones, stop capturing input
@@ -821,6 +831,7 @@ void OSXComputer::leave()
   hideCursor();
 
   if (m_isPrimary) {
+    setEdgeClickArmed(false, 0, 1);
     avoidHesitatingCursor();
 
     // capture the mouse: freeze the cursor so no local app sees motion while on
@@ -1678,16 +1689,42 @@ CGEventRef OSXComputer::handleCGInputEvent(CGEventTapProxy proxy, CGEventType ty
 {
   OSXComputer *computer = (OSXComputer *)refcon;
 
+  bool swallowEdgeClick = false;
   switch (type) {
   case kCGEventLeftMouseDown:
   case kCGEventRightMouseDown:
   case kCGEventOtherMouseDown:
     computer->onMouseButton(true, CGEventGetIntegerValueField(event, kCGMouseEventButtonNumber) + 1);
+    if (computer->m_isOnComputer && (type == kCGEventLeftMouseDown || type == kCGEventRightMouseDown) &&
+        computer->m_edgeClickArmed.load(std::memory_order_acquire)) {
+      const uint32_t sides = computer->m_edgeClickArmedSides.load(std::memory_order_relaxed);
+      const int32_t threshold = std::max(1, computer->m_edgeClickDetachThreshold.load(std::memory_order_relaxed));
+      const CGPoint pos = CGEventGetLocation(event);
+      const auto px = static_cast<int32_t>(pos.x);
+      const auto py = static_cast<int32_t>(pos.y);
+      using enum DirectionMask;
+      const bool onArmedEdge =
+          ((sides & static_cast<uint32_t>(LeftMask)) != 0 && px < computer->m_x + threshold) ||
+          ((sides & static_cast<uint32_t>(RightMask)) != 0 && px >= computer->m_x + computer->m_w - threshold) ||
+          ((sides & static_cast<uint32_t>(TopMask)) != 0 && py < computer->m_y + threshold) ||
+          ((sides & static_cast<uint32_t>(BottomMask)) != 0 && py >= computer->m_y + computer->m_h - threshold);
+      if (onArmedEdge) {
+        computer->m_swallowedEdgeButtons |= (type == kCGEventLeftMouseDown ? 1u : 2u);
+        swallowEdgeClick = true;
+      }
+    }
     break;
   case kCGEventLeftMouseUp:
   case kCGEventRightMouseUp:
   case kCGEventOtherMouseUp:
     computer->onMouseButton(false, CGEventGetIntegerValueField(event, kCGMouseEventButtonNumber) + 1);
+    if (type == kCGEventLeftMouseUp || type == kCGEventRightMouseUp) {
+      const uint32_t mask = (type == kCGEventLeftMouseUp ? 1u : 2u);
+      if ((computer->m_swallowedEdgeButtons & mask) != 0) {
+        computer->m_swallowedEdgeButtons &= ~mask;
+        swallowEdgeClick = true;
+      }
+    }
     break;
   case kCGEventLeftMouseDragged:
   case kCGEventRightMouseDragged:
@@ -1735,9 +1772,12 @@ CGEventRef OSXComputer::handleCGInputEvent(CGEventTapProxy proxy, CGEventType ty
     LOG_VERBOSE("unknown quartz event type: 0x%02x", type);
   }
 
-  if (computer->m_isOnComputer) {
+  if (computer->m_isOnComputer && !swallowEdgeClick) {
     return event;
   } else {
+    if (!computer->m_isOnComputer) {
+      computer->m_swallowedEdgeButtons = 0;
+    }
     return nullptr;
   }
 }

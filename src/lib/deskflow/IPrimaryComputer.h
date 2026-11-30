@@ -94,6 +94,23 @@ public:
    */
   virtual uint32_t activeSides() = 0;
 
+  //! Notify primary computer whether edge-click switching mode is enabled
+  virtual void setSwitchOnEdgeClick(bool /*enabled*/)
+  {
+    // default no-op
+  }
+
+  //! Notify primary computer whether an edge-click switch is currently armed
+  /*!
+  \c armedSides is a bitmask of DirectionMask for the currently armed edge.
+  \c detachThreshold is the pixel distance from the edge within which the
+  armed state remains valid.
+  */
+  virtual void setEdgeClickArmed(bool /*armed*/, uint32_t /*armedSides*/ = 0, int32_t /*detachThreshold*/ = 1)
+  {
+    // default no-op
+  }
+
   //! Warp cursor
   /*!
   Warp the cursor to the absolute coordinates \c x,y.  Also

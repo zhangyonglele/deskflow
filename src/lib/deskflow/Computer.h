@@ -76,6 +76,12 @@ public:
   */
   void reconfigure(uint32_t activeSides);
 
+  //! Notify primary computer whether edge-click switching mode is enabled
+  void setSwitchOnEdgeClick(bool enabled);
+
+  //! Notify primary computer whether an edge-click switch is currently armed
+  void setEdgeClickArmed(bool armed, uint32_t armedSides = 0, int32_t detachThreshold = 1);
+
   //! Warp cursor
   /*!
   Warps the cursor to the absolute coordinates \c x,y.  Also
