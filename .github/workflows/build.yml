@@ -1,0 +1,75 @@
+name: Build Windows
+
+on:
+  push:
+    branches: [master]
+    tags:
+      - "v*"
+  pull_request:
+    branches: [master]
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-windows:
+    name: ${{ matrix.target.name }}
+    runs-on: ${{ matrix.target.runs-on }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        target:
+          - name: windows-x64
+            os: windows-x64
+            runs-on: windows-2022
+            arch: amd64
+            vcpkg-triplet: x64-windows-release
+            qt-version: "6.12"
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+
+      - name: Setup VC++ environment
+        uses: TheMrMilchmann/setup-msvc-dev@v4
+        with:
+          arch: ${{ matrix.target.arch }}
+          spectre: true
+
+      - name: Install dependencies
+        id: get-deps
+        uses: ./.github/actions/install-dependencies
+        with:
+          qt-version: ${{ matrix.target.qt-version }}
+          vcpkg-triplet: ${{ matrix.target.vcpkg-triplet }}
+
+      - name: Configure CMake
+        shell: pwsh
+        run: |
+          $extraArgs = @()
+          if ($env:GITHUB_REF -like "refs/tags/v*") {
+            $tagVersion = $env:GITHUB_REF -replace '^refs/tags/v', ''
+            $extraArgs += "-DPACKAGE_VERSION_LABEL=$tagVersion"
+          }
+          cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DSKIP_BUILD_TESTS=ON ${{ steps.get-deps.outputs.vcpkg-cmake-config }} @extraArgs
+
+      - name: Build and package
+        shell: bash
+        run: cmake --build build --config Release --parallel --target package
+
+      - name: Verify executable
+        uses: ./.github/actions/test-package
+
+      - name: Upload Windows artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: deskflow-${{ matrix.target.name }}
+          path: |
+            build/deskflow-*.zip
+            build/deskflow-*.msi
+          if-no-files-found: error
