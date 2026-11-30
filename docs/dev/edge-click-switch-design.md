@@ -67,120 +67,92 @@
 * 切屏条件判定：`Server::isSwitchOkay` (`src/lib/server/Server.cpp`)
 * 执行切屏：`Server::switchComputer` (`src/lib/server/Server.cpp`)
 
-### 3.2 `Server` 边缘点击切屏状态机
+### 3.2 `Server` 边缘点击切屏状态机（v1 已定案）
 
-在 `Server` 中新增轻量级状态机（仅当 `m_switchOnEdgeClick == true` 且 `m_active == m_primaryClient` 时生效）：
+在 `Server` 中新增轻量级状态机（仅当 `m_switchOnEdgeClick == true` 且 `m_active == m_primaryClient` 时生效）。综合响应手感与防泄漏可靠性，v1 采用 **「按下即切 + 吞掉配对 `ButtonUp`」** 策略：
 
 ```mermaid
 stateDiagram-v2
     [*] --> Idle
 
     Idle --> Armed : "onMouseMovePrimary 进入边缘 JumpZone\n且有已连接 neighbor\n且未处于死角/锁屏/按键拖拽中"
-    Armed --> Armed : "沿同一边缘滑动\n(更新目标 client 与映射坐标 x, y)"
-    Armed --> Idle : "移离边缘超过脱离阈值\n或进入死角 / 锁屏 / 客户端断开"
-    Armed --> PendingClick : "收到 kButtonLeft 或 kButtonRight 的 ButtonDown"
-    PendingClick --> Switched : "收到同一按钮的 ButtonUp\n(执行 switchComputer)"
-    PendingClick --> Idle : "按下期间鼠标显著移离边缘(判定为拖拽/取消)\n或目标客户端断开"
-    Switched --> Idle : "重置吸附状态(此时 m_active 变为目标 Client)"
+    Armed --> Armed : "沿边缘滑动(更新映射坐标 x, y)\n或反向微抖 < 4px(保持吸附)"
+    Armed --> Idle : "背离边缘 >= 4px / 进入死角\n或锁屏 / 客户端断开 / 屏保激活 / 重载配置"
+    Armed --> Switched : "收到 kButtonLeft 或 kButtonRight 的 ButtonDown\n(记录 m_swallowButtonUp 并立即 switchComputer)"
+    Switched --> Idle : "清空吸附态(m_active 变为目标 Client)\n后续配对 ButtonUp 在 onMouseUp 中被吞掉"
 ```
 
-> **为什么推荐在 `ButtonDown` 标记、`ButtonUp` 完成切换（或 `ButtonDown` 立即切换并丢弃配对的 `ButtonUp`）？**
->
-> * **方案 1（推荐：`ButtonDown` 拦截记录 -> `ButtonUp` 触发 `switchComputer`）**：
->   * 优点：在 `ButtonUp` 时物理按键已经抬起，不存在按键未释放状态；不会向 Client 转发孤立的 `mouseUp`；用户按下后若反悔拖离边缘还能取消。
->   * 注意：必须在平台层把这对 `Down` + `Up` 一起吞掉，否则 `Down` 会点到 Server 边缘窗口。
-> * **方案 2（`ButtonDown` 立即触发 `switchComputer` + 记录 `m_swallowNextButtonUp`）**：
->   * 优点：体感延迟最低（按下瞬间立刻切屏）。
->   * 注意：切屏后 `m_active` 已变为 Client，必须在 `Server::onMouseUp` 中过滤掉紧随其后的那个 `m_swallowNextButtonUp` 按钮抬起事件，且平台层需要同步吞掉 `Down`（切屏后处于 `RELAY_EVENTS` 模式，`Up` 天然不会穿透给 Server 本机）。
->
-> **结论**：若追求**零误触 + 实现最清晰**，优先选用 **方案 2（按下即切 + 吞掉配对 `Up`）** 或 **方案 1（完整点击 `Down+Up` 后切）**；考虑到切屏瞬时响应手感，**方案 2** 体感更干脆，且切屏后平台层立即进入 `RELAY_EVENTS` 捕获模式，`Up` 天然不会泄漏到 Server 本机窗口！只需在 `Server::onMouseUp` 中丢弃一次对应的 `m_swallowButtonUp` 即可。
+> **设计取舍说明**：
+> * 相比“按下暂存、抬起再切”，**按下即切**手感最干脆（零延迟），且避免点击瞬间手抖导致切换取消；切屏瞬间平台层立即进入 `RELAY_EVENTS` 捕获态，配对 `Up` 天然不会穿透给 Server 本机。
+> * 为防止极快点击时 `Up` 在切屏过程中被系统消息队列冲掉而导致后续正常点击被误吞，我们在 `Server::onMouseDown()`、切回 `m_primaryClient` 及 `forceLeaveClient()` 中均对 `m_swallowButtonUp` 做兜底清零。
 
 ### 3.3 `Server` 新增成员与核心逻辑变更
 
-在 `src/lib/server/Server.h` 中新增状态字段：
+在 `src/lib/server/Server.h` 中新增状态字段与常量：
 
 ```cpp
-// 是否启用“Server 边缘吸附 + 点击切屏”模式
+// state for server edge-click switching (server -> client)
+static constexpr int32_t kEdgeClickDetachThreshold = 4;
 bool m_switchOnEdgeClick = false;
-
-// 当前是否处于边缘吸附（待点击切换）状态
 bool m_edgeClickArmed = false;
-
-// 吸附时缓存的目标切换信息
 BaseClientProxy *m_edgeClickTarget = nullptr;
 Direction m_edgeClickDir = Direction::NoDirection;
 int32_t m_edgeClickTargetX = 0;
 int32_t m_edgeClickTargetY = 0;
-
-// 按下即切屏模式下，用于吞掉紧随其后的一次配对 ButtonUp，避免向 Client 发送孤立的释放事件
 ButtonID m_swallowButtonUp = kButtonNone;
 ```
 
 关键方法变更点（`src/lib/server/Server.cpp`）：
 
 1. **`Server::processOptions()`**：
-   * 读取 `kOptionComputerSwitchOnEdgeClick` 更新 `m_switchOnEdgeClick`。
-   * 选项关闭时调用 `clearEdgeClickState()` 并通知平台层关闭拦截态。
-2. **`Server::isSwitchOkay(...)`**：
-   * 当 `m_switchOnEdgeClick && m_active == m_primaryClient` 时：
-     * 先执行已有的 `newComputer == nullptr`、死角检测（`kOptionComputerSwitchCorners`）、锁屏检测（`isLockedToComputer()`——确保按住鼠标拖窗口到边缘时不会误触发）。
-     * 若全部通过，**不返回 `true`**，而是进入吸附态：
-       ```cpp
-       armEdgeClick(newComputer, dir, x, y);
-       return false;
-       ```
+   * 读取 `kOptionComputerSwitchOnEdgeClick` 更新 `m_switchOnEdgeClick`；选项关闭时调用 `clearEdgeClickState()`；并同步调用 `m_primaryClient->setSwitchOnEdgeClick(m_switchOnEdgeClick)` 通知平台层。
+2. **`Server::onMouseMovePrimary(int32_t x, int32_t y)`**：
+   * 当 `m_switchOnEdgeClick == true` 且光标命中 Jump Zone（`dirh` / `dirv`）时，不再走自动切屏的 `isSwitchOkay()`：
+     * 依次检查命中方向，通过 `mapToNeighbor()` 查找已连接邻居；
+     * 复用抽取的 `isInLockedCorner()` 检查死角，调用 `isLockedToComputer()` 拦截锁屏与按住按键拖拽场景；
+     * 命中首个可吸附方向即调用 `armEdgeClick(newComputer, dir, tx, ty)` 并跳出循环（防止角落双轴检测时无邻居方向清空刚建立的吸附态）；若均不可吸附则调用 `clearEdgeClickState()`；始终返回 `false`。
 3. **`Server::noSwitch(int32_t x, int32_t y)` & `Server::stopSwitch()`**：
-   * 当光标移出 Jump Zone（且超过脱离距离）或调用 `stopSwitch()`、`forceLeaveClient()`、`handleClientDisconnected()` 时，调用 `clearEdgeClickState()` 清除吸附态，并同步通知平台层解除点击拦截。
+   * `noSwitch()` 在吸附态下计算光标背离 `m_edgeClickDir` 的距离：允许 `< getEdgeClickDetachThreshold()`（默认 `4px`）微抖保持吸附，达到 `>= 4px`、锁屏或投影落入死角时调用 `clearEdgeClickState()`。
+   * `stopSwitch()`、`setConfig()`、`handleShapeChanged()`、`handleLockCursorToComputerEvent()`、`onScreensaver(true)`、`removeClient()`、`forceLeaveClient()` 均清理吸附态并同步平台层。
 4. **`Server::onMouseDown(ButtonID id)`**：
-   * 若 `m_switchOnEdgeClick && m_active == m_primaryClient && m_edgeClickArmed`：
-     * 仅响应左键（`kButtonLeft`）和右键（`kButtonRight`）。
-     * 再次校验 `m_edgeClickTarget != nullptr`、目标仍在 `m_clientSet` 中、且 `!isLockedToComputerServer()`（注意：此处检查 `isLockedToComputerServer()` 而非 `isLockedToComputer()`，因为当前这次点击本身会导致 `isAnyMouseButtonDown()` 为 `true`！）。
-     * 记录 `m_swallowButtonUp = id`，提取目标与坐标，调用 `clearEdgeClickState()`，再执行：
-       ```cpp
-       switchComputer(target, targetX, targetY, false);
-       return;
-       ```
+   * 若 `m_switchOnEdgeClick && m_active == m_primaryClient && m_edgeClickArmed` 且 `id` 为 `kButtonLeft` 或 `kButtonRight`：
+     * 校验 `m_edgeClickTarget != nullptr`、仍在 `m_clientSet` 中、且 `!isLockedToComputerServer()`（注意不能用 `isLockedToComputer()`，因本次点击会使 `isAnyMouseButtonDown()` 为 `true`）。
+     * 调用 `clearEdgeClickState()`，记录 `m_swallowButtonUp = id`，执行 `switchComputer(target, targetX, targetY, false)`（若切屏失败则复位 `m_swallowButtonUp = kButtonNone`）并直接 `return`。
+   * 若收到新的按键按下且 `m_swallowButtonUp == id`，先行复位 `m_swallowButtonUp = kButtonNone`（防止丢失的 `Up` 误吞下次正常点击）。
 5. **`Server::onMouseUp(ButtonID id)`**：
-   * 若 `m_swallowButtonUp != kButtonNone && id == m_swallowButtonUp`：
-     * 重置 `m_swallowButtonUp = kButtonNone` 并直接 `return`（不向 Client 转发孤立的 `mouseUp`）。
+   * 若 `m_swallowButtonUp != kButtonNone && id == m_swallowButtonUp`，复位 `m_swallowButtonUp = kButtonNone` 并直接 `return`（不向 Client 转发孤立释放事件）。
 
 ---
 
 ## 4. 平台层适配方案（含点击拦截与吸附）
 
-为了让 Server 端处于吸附态时**能够可靠接收点击，且点击不会穿透误触本机边缘 UI**，需要在 `IPrimaryComputer` / `Computer` / `PrimaryClient` 中增加一个极简状态同步接口：
+为了让 Server 端处于边缘点击模式及吸附态时**光标能自然停靠边缘、可靠接收点击且点击不穿透本机边缘 UI**，在 `IPrimaryComputer` / `deskflow::Computer` / `PrimaryClient` 中新增两个带默认空实现的虚方法：
 
 ```cpp
 // src/lib/deskflow/IPrimaryComputer.h
-// 通知平台层当前是否处于“边缘吸附待点击切屏”状态（以及方向/是否拦截左右键）
-virtual void setEdgeClickArmed(bool armed) {}
+virtual void setSwitchOnEdgeClick(bool /*enabled*/) {}
+virtual void setEdgeClickArmed(bool /*armed*/, uint32_t /*armedSides*/ = 0, int32_t /*detachThreshold*/ = 1) {}
 ```
 
-`Server` 在 `armEdgeClick()` / `clearEdgeClickState()` 状态变化时调用 `m_primaryClient->setEdgeClickArmed(armed)`。
+`Server` 在配置变更时调用 `m_primaryClient->setSwitchOnEdgeClick(enabled)`，在 `armEdgeClick()` / `clearEdgeClickState()` 状态或吸附边变化时调用 `m_primaryClient->setEdgeClickArmed(armed, directionToMask(dir), getEdgeClickDetachThreshold())`。
 
-### 4.1 Windows（`MSWindowsComputer` + `MSWindowsHook`）
+### 4.1 Windows（`MSWindowsComputer` + `MSWindowsHook`）— **v1 已实现**
 
-* **现状**：
-  * `MSWindowsHook.cpp` 的 `mouseHookHandler()` 在主屏模式（`kHOOK_WATCH_JUMP_ZONE`）下已经会向主线程发送 `DESKFLOW_MSG_MOUSE_BUTTON`（L549），但返回 `false`（放行给系统）。
-  * Jump Zone 检测（`inside`）已在 `mouseHookHandler()` 的 `WM_MOUSEMOVE` 分支（L599-L619）完成。
-* **改动方案**：
-  1. 在 `MSWindowsHook` 中新增原子标志 `static std::atomic<bool> g_edgeClickArmed{false}`（及设置接口 `setEdgeClickArmed(bool)`）。
-  2. 在 `mouseHookHandler()` 的按键分支（`WM_LBUTTONDOWN` / `WM_RBUTTONDOWN` / `WM_NCLBUTTONDOWN` / `WM_NCRBUTTONDOWN` 等）：
-     * 当 `g_mode == kHOOK_WATCH_JUMP_ZONE && g_edgeClickArmed` 且当前为左键或右键按下时：
-       * 照常 `PostThreadMessage(g_threadID, DESKFLOW_MSG_MOUSE_BUTTON, wParam, data)`；
-       * **返回 `true`（吞掉本次按下事件，不穿透给 Windows 本地窗口）**。
-     * 同时注意：在低级钩子中也可直接结合坐标判断是否仍在边缘 `inside`，防止主线程异步更新 `g_edgeClickArmed` 存在数毫秒竞态窗口（即：主线程负责确认有邻居/非死角，钩子再二次校验光标当前确实在边缘）。
-  3. **竞态兜底**：若按下事件被钩子吞掉，但到达主线程时恰好吸附状态已取消（极小概率），需保证不产生永久按键状态错乱（由于吞掉了 `Down`，对应的 `Up` 即使放行也不会对本地窗口造成危害，或配对吞掉 `Up`）。
+* **背景**：
+  * `MSWindowsHook.cpp` 的 `mouseHookHandler()` 在主屏模式（`kHOOK_WATCH_JUMP_ZONE`）下会上报 `DESKFLOW_MSG_MOUSE_BUTTON` 且默认放行给系统；在 `WM_MOUSEMOVE` 分支中进入 Jump Zone 且 `!bogus` 时默认返回 `true`（吃掉移动事件）。
+* **v1 实现**：
+  1. 在 `MSWindowsHook` 中新增原子状态 `g_switchOnEdgeClick`、`g_edgeClickArmed`、`g_edgeClickArmedSides`、`g_edgeClickDetachThreshold`，以及钩子线程内配对吞并掩码 `g_swallowedEdgeButtons`。
+  2. **`WM_MOUSEMOVE` / `WM_NCMOUSEMOVE`**：当 `g_switchOnEdgeClick == true` 时，上报 `DESKFLOW_MSG_MOUSE_MOVE` 后返回 `false`，让光标自然停靠并沿屏幕边缘顺滑移动。
+  3. **左右键拦截**：当 `g_mode == kHOOK_WATCH_JUMP_ZONE`、收到左/右键按下、`g_edgeClickArmed == true` 且 `isPointOnSides(x, y, armedSides, detachThreshold)` 成立时，上报 `DESKFLOW_MSG_MOUSE_BUTTON` 并记录 `g_swallowedEdgeButtons`，**返回 `true` 吞掉事件**；若配对 `Up` 在切入 `kHOOK_RELAY_EVENTS` 之前到达，同样由 `g_swallowedEdgeButtons` 吞掉（同时继续上报消息以同步按钮状态）。
+  4. **`MSWindowsComputer::warpCursor()` 按钮状态保护**：切屏触发 `leave()` 清空排队输入消息时，若冲掉了 `DESKFLOW_MSG_MOUSE_BUTTON`，同步刷新 `m_buttons[button]`，防止 `isAnyMouseButtonDown()` 状态卡死。
 
-### 4.2 macOS（`OSXComputer.mm`）
+### 4.2 macOS（`OSXComputer.h` / `OSXComputer.mm`）— **v1 已实现**
 
-* **现状**：
-  * `OSXComputer::handleCGInputEvent()`（L1677-L1743）通过 `CGEventTap` 监听所有鼠标移动与点击，主屏时也会调用 `onMouseButton()` 发送 `PrimaryComputerButtonDown/Up`，并在 L1738 根据 `m_isOnComputer` 决定放行（`return event`）或拦截（`return nullptr`）。
-* **改动方案**：
-  1. 在 `OSXComputer` 中新增 `std::atomic<bool> m_edgeClickArmed{false}`。
-  2. 在 `handleCGInputEvent()` 中：
-     * 对于 `kCGEventLeftMouseDown` / `kCGEventRightMouseDown`：若 `m_isOnComputer && m_edgeClickArmed`，调用 `computer->onMouseButton(...)` 后直接 `return nullptr;`（吞掉事件，防止触发 macOS 边缘滚动条或右键菜单）。
-     * 对于配对的 `Up` 事件：若切屏已生效，`m_isOnComputer` 已为 `false`，自然返回 `nullptr`；若切屏尚未完成，也可通过 `m_swallowNextMacButtonUp` 标志确保配对吞掉。
+* **背景**：
+  * `OSXComputer::handleCGInputEvent()` 通过 `CGEventTap` 监听所有鼠标事件，主屏时放行（`return event`），切往 Client 后拦截（`return nullptr`）。
+* **v1 实现**：
+  1. 在 `OSXComputer` 中新增原子成员 `m_edgeClickArmed`、`m_edgeClickArmedSides`、`m_edgeClickDetachThreshold` 及 `m_swallowedEdgeButtons`，实现 `setEdgeClickArmed()`，并在 `leave()` / `disable()` 中清零。
+  2. 在 `handleCGInputEvent()` 中：当 `m_isOnComputer && m_edgeClickArmed` 且左/右键按下坐标落在吸附边 `detachThreshold` 范围内时，记录 `m_swallowedEdgeButtons` 并返回 `nullptr` 吞掉事件；配对的 `Up` 事件同样受 `m_swallowedEdgeButtons` 或 `!m_isOnComputer` 保护，绝不穿透给 macOS 本机应用。
 
 ### 4.3 Linux Wayland（`EiComputer.cpp` + `PortalInputCapture.cpp`）
 
@@ -251,53 +223,53 @@ static const OptionID kOptionComputerSwitchOnEdgeClick = OPTION_CODE("SSEC");
 
 | 编号 | 风险 / 边界场景 | 应对策略 |
 | :--- | :--- | :--- |
-| 1 | **按住鼠标左键拖动窗口到边缘** | `isSwitchOkay()` 先校验 `isLockedToComputer()`（含 `isAnyMouseButtonDown()`），拖拽中不会进入 `Armed` 状态；已在 `Armed` 状态时不会受非边缘点击影响。 |
+| 1 | **按住鼠标左键拖动窗口到边缘** | `onMouseMovePrimary()` 先校验 `isLockedToComputer()`（含 `isAnyMouseButtonDown()`），拖拽中不会进入 `Armed` 状态；已在 `Armed` 状态时移离超过脱离阈值即自动解除。 |
 | 2 | **贴边想操作本机滚动条 / 关闭按钮** | 1) 配合现有 `SwitchCorners` 死角保护右上角关闭按钮；<br>2) 若点击被吞影响滚动条操作，后续可增加“抵边外推缓冲阈值”（例如贴边后需再向外推 `>= 8px` 才进入吸附态，普通移到滚动条停住不吸附）。 |
-| 3 | **切屏后 Client 收到孤立 `ButtonUp`** | 通过 `m_swallowButtonUp` 精准吞掉触发切换的那次按键对应的 `onMouseUp()`。 |
-| 4 | **Windows 钩子线程与主线程的异步竞态** | 钩子拦截点击时，同时判断 `g_edgeClickArmed` **且** 当前物理坐标仍在有效边缘 Jump Zone 内，避免移开边缘后的第一次点击被误吞。 |
-| 5 | **吸附期间 Client 断连 / 配置重载 / 分辨率变化** | `handleClientDisconnected()`、`forceLeaveClient()`、`setConfig()`、`handleShapeChanged()`、`onScreensaver(true)` 中统一调用 `clearEdgeClickState()`。 |
+| 3 | **切屏后 Client 收到孤立 `ButtonUp` 或 `Up` 被冲掉** | 通过 `m_swallowButtonUp` 精准吞掉触发切换的那次按键对应的 `onMouseUp()`；若因 `warpCursor()` 队列清空导致该 `Up` 未到达，下次 `onMouseDown(id)` / 切回主屏 / `forceLeaveClient()` 自动清零，避免误吞后续正常点击。 |
+| 4 | **Windows 钩子线程与主线程的异步竞态** | 钩子拦截点击时，同时判断 `g_edgeClickArmed` **且** 当前物理坐标仍在 `g_edgeClickArmedSides` 的 `detachThreshold`（`4px`）范围内，避免移开边缘后的第一次点击被误吞。 |
+| 5 | **吸附期间 Client 断连 / 配置重载 / 分辨率变化 / 锁屏** | `removeClient()`、`forceLeaveClient()`、`setConfig()`、`handleShapeChanged()`、`handleLockCursorToComputerEvent()`、`onScreensaver(true)` 中统一调用 `clearEdgeClickState()`。 |
 | 6 | **多显示器拼接的 Server（凹角 / 非矩形桌面）** | 复用现有 `mapToNeighbor()` 与 `getShape()` 逻辑；Wayland 复用 `PortalInputCapture` 已有的多显示器 barrier 坐标映射。 |
 | 7 | **与 `InputFilter` 鼠标快捷键冲突** | `Server` 订阅的是 `InputFilter` 转发后的 `PrimaryComputerButtonDown/Up`。若用户配置了鼠标键宏，可保持 `InputFilter` 优先，或在文档中说明。 |
 
 ---
 
-## 7. 分阶段实施路线图
+## 7. 分阶段实施路线图与进度
 
-### Phase 1：核心状态机 + 配置 + GUI（跨平台基础可用）
-1. 在 `OptionTypes.h`、`Settings.h/cpp`、`Config.cpp`、`ServerConfigDialog.*` 接入 `SwitchOnEdgeClick` 选项。
-2. 在 `Server.h/cpp` 实现边缘吸附状态机（`onMouseMovePrimary` / `isSwitchOkay` / `onMouseDown` / `onMouseUp` / 清理钩子）。
-3. 编写 `ServerTests` 单元测试覆盖核心状态流转。
+### Phase 1：核心状态机 + 配置 + GUI — **✅ 已完成（v1）**
+* [x] 在 `OptionTypes.h`、`Settings.h`、`Config.cpp`、`ServerConfigDialog.*` 及 `translations/deskflow_zh_CN.ts` 接入 `SwitchOnEdgeClick` 选项。
+* [x] 在 `Server.h/cpp` 实现边缘吸附状态机（`onMouseMovePrimary` / `noSwitch` / `onMouseDown` / `onMouseUp` / 全路径清理）。
+* [x] 编写 `ServerTests` 9 组端到端单元测试覆盖核心状态流转并通过全量 32/32 测试。
 
-### Phase 2：平台层点击拦截与原生吸附体验
-1. **Windows**：`MSWindowsHook` + `MSWindowsComputer` 实现 `setEdgeClickArmed`，吸附态吞掉边缘左/右键点击。
-2. **macOS**：`OSXComputer` 在 `handleCGInputEvent` 中实现吸附态拦截左/右键点击。
-3. **Linux Wayland**：`EiComputer` + `PortalInputCapture` 在吸附态保持 barrier 捕获，支持点击切换与反向回拉超过阈值自动释放。
-4. **Linux X11**：补齐 `XI_RawButtonPress/Release` 或边缘 `InputOnly` 拦截窗口。
+### Phase 2：平台层点击拦截与原生吸附体验 — **进行中（Windows & macOS 已完成）**
+* [x] **Windows**：`MSWindowsHook` + `MSWindowsComputer` 实现 `setSwitchOnEdgeClick` / `setEdgeClickArmed`，放行边缘移动、吞掉吸附态左/右键点击及配对抬起，并保护 `warpCursor()` 按钮状态。
+* [x] **macOS**：`OSXComputer` 在 `handleCGInputEvent` 中实现吸附态拦截左/右键点击及配对抬起。
+* [ ] **Linux Wayland**：`EiComputer` + `PortalInputCapture` 在吸附态保持 barrier 捕获，支持点击切换与反向回拉超过阈值自动释放。
+* [ ] **Linux X11**：补齐 `XI_RawButtonPress/Release` 或边缘 `InputOnly` 拦截窗口。
 
-### Phase 3：手感打磨与视觉反馈（可选）
-1. 增加可选参数：外推进入吸附的缓冲距离（避免轻触滚动条误吸附）与回拉脱离阈值（磁吸阻尼）。
-2. 通过 Core IPC 向 GUI 发送吸附状态事件，在 Server 屏幕对应边缘渲染极细的半透明高亮指示条（并显示目标 Client 名称）。
+### Phase 3：手感打磨与视觉反馈（可选 / 待实测反馈）
+* [ ] 增加可选参数：外推进入吸附的缓冲距离（避免轻触滚动条误吸附）与回拉脱离阈值（磁吸阻尼）。
+* [ ] 通过 Core IPC 向 GUI 发送吸附状态事件，在 Server 屏幕对应边缘渲染极细的半透明高亮指示条（并显示目标 Client 名称）。
 
 ---
 
 ## 8. 测试验证计划
 
-### 8.1 单元测试（`src/unittests/server/ServerTests.cpp`）
-* 未开启 `SwitchOnEdgeClick` 时，行为与原版完全一致。
-* 开启后，光标移入 Server 有邻居的一侧 Jump Zone：不切屏，进入 `Armed` 状态。
-* `Armed` 状态下收到 `kButtonLeft` 或 `kButtonRight` 按下：切屏至目标 Client，且配对的 `ButtonUp` 被吞掉不转发给 Client。
-* `Armed` 状态下收到中键（`kButtonMiddle`）或其他侧键：不触发切屏。
-* `Armed` 状态下移离边缘：退出 `Armed`，之后在屏幕内点击左/右键不触发切屏。
-* 按住左键拖拽到边缘：因 `isLockedToComputer()` 为 `true`，不进入 `Armed` 也不切屏。
-* Client → Server 方向：即使开启本选项，光标滑到 Client 边缘仍自动切回 Server。
-* 吸附期间目标 Client 断连：安全清理状态，后续点击不崩溃。
+### 8.1 单元测试（`src/unittests/server/ServerTests.cpp`）— **✅ 9/9 已实现并通过**
+* [x] 未开启 `SwitchOnEdgeClick` 时，行为与原版完全一致（`edgeClick_disabledAutoSwitches`）。
+* [x] 开启后，光标移入 Server 有邻居的一侧 Jump Zone：不切屏，进入 `Armed` 状态；沿边缘滑动实时更新映射坐标；左键按下切屏且配对 `ButtonUp` 被吞掉，后续正常点击正常透传（`edgeClick_armsAndSwitchesOnLeftClick`）。
+* [x] `Armed` 状态下中键不触发切屏，右键按下触发切屏且配对 `ButtonUp` 被吞掉（`edgeClick_switchesOnRightClickAndIgnoresMiddleClick`）。
+* [x] `Armed` 状态下 2px 微抖保持吸附，背离 `>= 4px` 退出吸附且后续点击不切屏（`edgeClick_jitterStaysArmedAndDetachClears`）。
+* [x] 按住左键拖拽到边缘：因 `isLockedToComputer()` 为 `true`，不进入 `Armed` 也不切屏（`edgeClick_doesNotArmWhenMouseButtonHeld`）。
+* [x] 死角（`SwitchCorners`）正常阻止吸附；非死角角落双轴命中时不被无邻居方向清空吸附态（`edgeClick_respectsSwitchCornersAndCornerDualAxis`）。
+* [x] Client → Server 方向：即使开启本选项，光标滑到 Client 边缘仍自动切回 Server（`edgeClick_clientToServerRemainsAutomatic`）。
+* [x] 吸附期间目标 Client 断连：安全清理状态，后续点击不崩溃（`edgeClick_clientDisconnectClearsArmedState`）。
+* [x] 切屏时配对 `ButtonUp` 被冲掉（如 `warpCursor` 清空队列）不会误吞 Client 上的下一次正常点击（`edgeClick_droppedButtonUpDoesNotSwallowNextClientClick`）。
 
-### 8.2 手工验收场景
-* Windows / macOS / Wayland / X11 作为 Server 分别连接另一台 Client。
-* 贴边左键切屏、贴边右键切屏：确认切换流畅，且 Server 端边缘窗口**未弹出右键菜单、未误点滚动条**，Client 端**未收到多余点击**。
-* 从 Client 滑回 Server：确认自动滑回无卡顿。
-* 在 Server 端拖拽最大化窗口到边缘：确认不误切。
-* 在 Server 端右上角关闭按钮（开启死角）：确认可正常关闭窗口不切屏。
+### 8.2 手工验收场景（待 Windows Server + macOS Client 实机验证）
+* [ ] Windows Server + macOS Client 联调：贴边左键/右键切屏流畅，Windows 边缘窗口**未弹出右键菜单、未误点滚动条**，macOS 端**未收到多余点击**。
+* [ ] 从 macOS Client 滑回 Windows Server：确认自动滑回无卡顿。
+* [ ] 在 Windows Server 端拖拽最大化窗口到边缘：确认不误切。
+* [ ] 在 Windows Server 端右上角关闭按钮（开启死角）：确认可正常关闭窗口不切屏。
 
 ---
 
