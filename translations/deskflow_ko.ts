@@ -1100,6 +1100,14 @@ Enabling this setting will disable the server config GUI.</source>
         <source>Enable lock to computer at startup</source>
         <translation>시작 시 컴퓨터 잠금 사용</translation>
     </message>
+    <message>
+        <source>Snap the cursor to the server screen edge and switch to the adjacent client only when left- or right-clicking. Switching from a client back to the server remains automatic.</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Snap to server &amp;edge and click (left/right) to switch to client</source>
+        <translation type="unfinished"></translation>
+    </message>
 </context>
 <context>
     <name>SettingsDialog</name>

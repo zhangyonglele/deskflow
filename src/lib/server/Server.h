@@ -294,6 +294,15 @@ private:
   // given client.  corners have the given size.
   uint32_t getCorner(const BaseClientProxy *, int32_t x, int32_t y, int32_t size) const;
 
+  // returns true iff x,y is inside a locked switch corner on the given client
+  bool isInLockedCorner(const BaseClientProxy *client, int32_t x, int32_t y) const;
+
+  // edge-click switch helpers
+  static uint32_t directionToMask(Direction dir);
+  int32_t getEdgeClickDetachThreshold() const;
+  void armEdgeClick(BaseClientProxy *dst, Direction dir, int32_t x, int32_t y);
+  void clearEdgeClickState();
+
   // stop relative mouse moves
   void stopRelativeMoves();
 
@@ -468,4 +477,14 @@ private:
   bool m_defaultLockToComputerState = false;
   bool m_disableLockToComputer = false;
   bool m_enableClipboard = true;
+
+  // state for server edge-click switching (server -> client)
+  static constexpr int32_t kEdgeClickDetachThreshold = 4;
+  bool m_switchOnEdgeClick = false;
+  bool m_edgeClickArmed = false;
+  BaseClientProxy *m_edgeClickTarget = nullptr;
+  Direction m_edgeClickDir = Direction::NoDirection;
+  int32_t m_edgeClickTargetX = 0;
+  int32_t m_edgeClickTargetY = 0;
+  ButtonID m_swallowButtonUp = kButtonNone;
 };

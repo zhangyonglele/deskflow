@@ -37,6 +37,12 @@ public:
   */
   virtual void reconfigure(uint32_t activeSides);
 
+  //! Notify primary computer whether edge-click switching mode is enabled
+  virtual void setSwitchOnEdgeClick(bool enabled);
+
+  //! Notify primary computer whether an edge-click switch is currently armed
+  virtual void setEdgeClickArmed(bool armed, uint32_t armedSides = 0, int32_t detachThreshold = 1);
+
   //! Register a system hotkey
   /*!
   Registers a system-wide hotkey for key \p key with modifiers \p mask.

@@ -19,6 +19,7 @@
 #include <mach/mach_interface.h>
 #include <mach/mach_port.h>
 
+#include <atomic>
 #include <bitset>
 #include <map>
 #include <memory>
@@ -63,6 +64,7 @@ public:
   // IPrimaryComputer overrides
   void reconfigure(uint32_t activeSides) override;
   uint32_t activeSides() override;
+  void setEdgeClickArmed(bool armed, uint32_t armedSides, int32_t detachThreshold) override;
   void warpCursor(int32_t x, int32_t y) override;
   uint32_t registerHotKey(KeyID key, KeyModifierMask mask) override;
   void unregisterHotKey(uint32_t id) override;
@@ -228,6 +230,10 @@ private:
   CGDirectDisplayID m_displayID;
 
   uint32_t m_activeSides = 0;
+  std::atomic<bool> m_edgeClickArmed{false};
+  std::atomic<uint32_t> m_edgeClickArmedSides{0};
+  std::atomic<int32_t> m_edgeClickDetachThreshold{1};
+  uint32_t m_swallowedEdgeButtons = 0;
   // screen shape stuff
   int32_t m_x, m_y;
   int32_t m_w, m_h;

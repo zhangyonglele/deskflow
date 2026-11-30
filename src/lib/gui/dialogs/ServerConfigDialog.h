@@ -55,6 +55,8 @@ protected:
   void toggleSwitchDelay(bool enable);
   void setSwitchDelay(int delay);
 
+  void toggleSwitchOnEdgeClick(bool enable);
+
   void toggleDefaultLockToComputerState(bool state);
   void toggleLockToComputer(bool disabled);
   void toggleWin32Foreground(bool enabled);
@@ -112,6 +114,7 @@ private:
   bool m_relativeMouseMoves;
   bool m_enableSwitchDelay;
   bool m_enableSwitchDoubleTap;
+  bool m_switchOnEdgeClick;
   bool m_originalServerConfigIsExternal;
   bool m_win32keepForeground;
   bool m_disableLockToComputer;

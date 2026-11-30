@@ -210,6 +210,7 @@ void MSWindowsComputer::disable()
 
   if (m_isPrimary) {
     // disable hooks
+    m_hook.setEdgeClickArmed(false, 0, 1);
     m_hook.setMode(kHOOK_DISABLE);
 
     // enable special key sequences on win95 family
@@ -290,6 +291,8 @@ void MSWindowsComputer::leave()
   m_desks->leave(m_keyLayout);
 
   if (m_isPrimary) {
+    m_hook.setEdgeClickArmed(false, 0, 1);
+
     LOG_VERBOSE("centering cursor on leave: %+d, %+d", m_xCenter, m_yCenter);
     warpCursor(m_xCenter, m_yCenter);
 
@@ -515,15 +518,33 @@ uint32_t MSWindowsComputer::activeSides()
   return m_hook.getSides();
 }
 
+void MSWindowsComputer::setSwitchOnEdgeClick(bool enabled)
+{
+  assert(m_isPrimary);
+  m_hook.setSwitchOnEdgeClick(enabled);
+}
+
+void MSWindowsComputer::setEdgeClickArmed(bool armed, uint32_t armedSides, int32_t detachThreshold)
+{
+  assert(m_isPrimary);
+  m_hook.setEdgeClickArmed(armed, armedSides, detachThreshold);
+}
+
 void MSWindowsComputer::warpCursor(int32_t x, int32_t y)
 {
   // warp mouse
   warpCursorNoFlush(x, y);
 
-  // remove all input events before and including warp
+  // remove all input events before and including warp, while keeping shadow
+  // mouse button state accurate if a button release is flushed during leave()
   MSG msg;
   while (PeekMessage(&msg, nullptr, DESKFLOW_MSG_INPUT_FIRST, DESKFLOW_MSG_INPUT_LAST, PM_REMOVE)) {
-    // do nothing
+    if (msg.message == DESKFLOW_MSG_MOUSE_BUTTON) {
+      const ButtonID button = mapButtonFromEvent(msg.wParam, msg.lParam);
+      if (button >= kButtonLeft && button <= kButtonExtra0 + 1) {
+        m_buttons[button] = mapPressFromEvent(msg.wParam, msg.lParam);
+      }
+    }
   }
 
   // save position to compute delta of next motion

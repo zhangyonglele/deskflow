@@ -64,6 +64,9 @@ public:
 
   void setMode(EHookMode mode);
 
+  void setSwitchOnEdgeClick(bool enabled);
+  void setEdgeClickArmed(bool armed, uint32_t armedSides, int32_t detachThreshold);
+
   //! Copy the hook's physical key state; false until it has observed an event.
   static bool getPhysicalKeyState(BYTE keys[kVirtualKeyCount]);
 

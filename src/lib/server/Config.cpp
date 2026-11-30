@@ -546,6 +546,8 @@ void Config::readSectionOptions(ConfigReadContext &s)
     addOption("", kOptionComputerSwitchTwoTap, Settings::value(Settings::Server::SwitchDoubleTap).toInt());
   }
 
+  addOption("", kOptionComputerSwitchOnEdgeClick, Settings::value(Settings::Server::SwitchOnEdgeClick).toBool());
+
   addOption(
       "", kOptionDefaultLockToComputerState, Settings::value(Settings::Server::DefaultLockToComputerState).toBool()
   );
@@ -958,9 +960,8 @@ void Config::parseAction(
   rule.adoptAction(action, activate);
 }
 
-void Config::parseComputers(
-    const ConfigReadContext &c, const std::string_view &s, std::set<std::string> &computers
-) const
+void Config::parseComputers(const ConfigReadContext &c, const std::string_view &s, std::set<std::string> &computers)
+    const
 {
   computers.clear();
 

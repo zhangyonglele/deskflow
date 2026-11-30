@@ -1074,6 +1074,14 @@ Additionally, check you are able to %1 the server config file: %2</source>
         <translation>在指定时间内双击切换(&amp;T)</translation>
     </message>
     <message>
+        <source>Snap to server &amp;edge and click (left/right) to switch to client</source>
+        <translation>吸附到服务端屏幕边缘并点击左/右键切换至客户端(&amp;E)</translation>
+    </message>
+    <message>
+        <source>Snap the cursor to the server screen edge and switch to the adjacent client only when left- or right-clicking. Switching from a client back to the server remains automatic.</source>
+        <translation>将光标吸附到服务端屏幕边缘，仅在点击鼠标左键或右键时切换至相邻客户端；从客户端返回服务端仍保持自动切换。</translation>
+    </message>
+    <message>
         <source>Use a server config file to create complex computer layouts that are not possible with the simple grid-based computer layout editor.
 
 Enabling this setting will disable the server config GUI.</source>

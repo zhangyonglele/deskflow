@@ -198,6 +198,18 @@ void Computer::reconfigure(uint32_t activeSides)
   m_computer->reconfigure(activeSides);
 }
 
+void Computer::setSwitchOnEdgeClick(bool enabled)
+{
+  assert(m_isPrimary);
+  m_computer->setSwitchOnEdgeClick(enabled);
+}
+
+void Computer::setEdgeClickArmed(bool armed, uint32_t armedSides, int32_t detachThreshold)
+{
+  assert(m_isPrimary);
+  m_computer->setEdgeClickArmed(armed, armedSides, detachThreshold);
+}
+
 void Computer::warpCursor(int32_t x, int32_t y)
 {
   assert(m_isPrimary);

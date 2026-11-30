@@ -25,6 +25,16 @@ void PrimaryClient::reconfigure(uint32_t activeSides)
   m_computer->reconfigure(activeSides);
 }
 
+void PrimaryClient::setSwitchOnEdgeClick(bool enabled)
+{
+  m_computer->setSwitchOnEdgeClick(enabled);
+}
+
+void PrimaryClient::setEdgeClickArmed(bool armed, uint32_t armedSides, int32_t detachThreshold)
+{
+  m_computer->setEdgeClickArmed(armed, armedSides, detachThreshold);
+}
+
 uint32_t PrimaryClient::registerHotKey(KeyID key, KeyModifierMask mask)
 {
   return m_computer->registerHotKey(key, mask);

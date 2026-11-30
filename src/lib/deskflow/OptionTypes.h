@@ -49,6 +49,7 @@ static const OptionID kOptionComputerSwitchCorners = OPTION_CODE("SSCM");
 static const OptionID kOptionComputerSwitchCornerSize = OPTION_CODE("SSCS");
 static const OptionID kOptionComputerSwitchDelay = OPTION_CODE("SSWT");
 static const OptionID kOptionComputerSwitchTwoTap = OPTION_CODE("SSTT");
+static const OptionID kOptionComputerSwitchOnEdgeClick = OPTION_CODE("SSEC");
 static const OptionID kOptionXTestXineramaUnaware = OPTION_CODE("XTXU");
 static const OptionID kOptionComputerX11WeakFocus = OPTION_CODE("SFOC");
 static const OptionID kOptionRelativeMouseMoves = OPTION_CODE("MDLT");

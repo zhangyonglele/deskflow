@@ -10,6 +10,7 @@
 #include "base/Log.h"
 #include "deskflow/DisplayException.h"
 
+#include <atomic>
 #include <cstring>
 #include <mutex>
 
@@ -32,6 +33,11 @@ static int32_t g_xComputer = 0;
 static int32_t g_yComputer = 0;
 static int32_t g_wComputer = 0;
 static int32_t g_hComputer = 0;
+static std::atomic<bool> g_switchOnEdgeClick{false};
+static std::atomic<bool> g_edgeClickArmed{false};
+static std::atomic<uint32_t> g_edgeClickArmedSides{0};
+static std::atomic<int32_t> g_edgeClickDetachThreshold{1};
+static uint32_t g_swallowedEdgeButtons = 0;
 static WPARAM g_deadVirtKey = 0;
 static WPARAM g_deadRelease = 0;
 static LPARAM g_deadLParam = 0;
@@ -108,6 +114,11 @@ int MSWindowsHook::init(DWORD threadID)
   g_yComputer = 0;
   g_wComputer = 0;
   g_hComputer = 0;
+  g_switchOnEdgeClick.store(false, std::memory_order_release);
+  g_edgeClickArmed.store(false, std::memory_order_release);
+  g_edgeClickArmedSides.store(0, std::memory_order_release);
+  g_edgeClickDetachThreshold.store(1, std::memory_order_release);
+  g_swallowedEdgeButtons = 0;
 
   return 1;
 }
@@ -147,6 +158,22 @@ void MSWindowsHook::setMode(EHookMode mode)
     return;
   }
   g_mode = mode;
+}
+
+void MSWindowsHook::setSwitchOnEdgeClick(bool enabled)
+{
+  g_switchOnEdgeClick.store(enabled, std::memory_order_release);
+  if (!enabled) {
+    g_edgeClickArmed.store(false, std::memory_order_release);
+    g_edgeClickArmedSides.store(0, std::memory_order_release);
+  }
+}
+
+void MSWindowsHook::setEdgeClickArmed(bool armed, uint32_t armedSides, int32_t detachThreshold)
+{
+  g_edgeClickArmedSides.store(armed ? armedSides : 0, std::memory_order_relaxed);
+  g_edgeClickDetachThreshold.store(detachThreshold > 0 ? detachThreshold : 1, std::memory_order_relaxed);
+  g_edgeClickArmed.store(armed, std::memory_order_release);
 }
 
 bool MSWindowsHook::getPhysicalKeyState(BYTE keys[MSWindowsHook::kVirtualKeyCount])
@@ -518,6 +545,80 @@ static LRESULT CALLBACK keyboardLLHook(int code, WPARAM wParam, LPARAM lParam)
 // events very early.  the earlier the better.
 //
 
+static constexpr uint32_t kEdgeButtonLeftMask = 1u << 0;
+static constexpr uint32_t kEdgeButtonRightMask = 1u << 1;
+
+static uint32_t edgeClickDownMask(WPARAM wParam)
+{
+  switch (wParam) {
+  case WM_LBUTTONDOWN:
+  case WM_LBUTTONDBLCLK:
+  case WM_NCLBUTTONDOWN:
+  case WM_NCLBUTTONDBLCLK:
+    return kEdgeButtonLeftMask;
+
+  case WM_RBUTTONDOWN:
+  case WM_RBUTTONDBLCLK:
+  case WM_NCRBUTTONDOWN:
+  case WM_NCRBUTTONDBLCLK:
+    return kEdgeButtonRightMask;
+
+  default:
+    return 0;
+  }
+}
+
+static uint32_t edgeClickUpMask(WPARAM wParam)
+{
+  switch (wParam) {
+  case WM_LBUTTONUP:
+  case WM_NCLBUTTONUP:
+    return kEdgeButtonLeftMask;
+
+  case WM_RBUTTONUP:
+  case WM_NCRBUTTONUP:
+    return kEdgeButtonRightMask;
+
+  default:
+    return 0;
+  }
+}
+
+static bool isPointOnSides(int32_t x, int32_t y, uint32_t sides, int32_t threshold)
+{
+  if (sides == 0 || g_wComputer <= 0 || g_hComputer <= 0) {
+    return false;
+  }
+  if (threshold < 1) {
+    threshold = 1;
+  }
+  if (x < g_xComputer) {
+    x = g_xComputer;
+  } else if (x >= g_xComputer + g_wComputer) {
+    x = g_xComputer + g_wComputer - 1;
+  }
+  if (y < g_yComputer) {
+    y = g_yComputer;
+  } else if (y >= g_yComputer + g_hComputer) {
+    y = g_yComputer + g_hComputer - 1;
+  }
+
+  using enum DirectionMask;
+  if ((sides & static_cast<uint32_t>(LeftMask)) != 0 && x < g_xComputer + threshold) {
+    return true;
+  }
+  if ((sides & static_cast<uint32_t>(RightMask)) != 0 && x >= g_xComputer + g_wComputer - threshold) {
+    return true;
+  }
+  if ((sides & static_cast<uint32_t>(TopMask)) != 0 && y < g_yComputer + threshold) {
+    return true;
+  }
+  if ((sides & static_cast<uint32_t>(BottomMask)) != 0 && y >= g_yComputer + g_hComputer - threshold) {
+    return true;
+  }
+  return false;
+}
+
 static bool mouseHookHandler(WPARAM wParam, int32_t x, int32_t y, int32_t data)
 {
   switch (wParam) {
@@ -545,9 +646,30 @@ static bool mouseHookHandler(WPARAM wParam, int32_t x, int32_t y, int32_t data)
   case WM_NCMBUTTONUP:
   case WM_NCRBUTTONUP:
   case WM_NCXBUTTONUP:
-    // always relay the event.  eat it if relaying.
+    // always relay the event.  eat it if relaying or if triggering an armed edge-click switch.
     PostThreadMessage(g_threadID, DESKFLOW_MSG_MOUSE_BUTTON, wParam, data);
-    return (g_mode == kHOOK_RELAY_EVENTS);
+    if (g_mode == kHOOK_RELAY_EVENTS) {
+      g_swallowedEdgeButtons = 0;
+      return true;
+    }
+    if (g_mode == kHOOK_WATCH_JUMP_ZONE) {
+      if (const uint32_t downMask = edgeClickDownMask(wParam); downMask != 0) {
+        if (g_edgeClickArmed.load(std::memory_order_acquire) &&
+            isPointOnSides(
+                x, y, g_edgeClickArmedSides.load(std::memory_order_relaxed),
+                g_edgeClickDetachThreshold.load(std::memory_order_relaxed)
+            )) {
+          g_swallowedEdgeButtons |= downMask;
+          return true;
+        }
+      } else if (const uint32_t upMask = edgeClickUpMask(wParam); upMask != 0) {
+        if ((g_swallowedEdgeButtons & upMask) != 0) {
+          g_swallowedEdgeButtons &= ~upMask;
+          return true;
+        }
+      }
+    }
+    return false;
 
   case WM_MOUSEWHEEL:
     if (g_mode == kHOOK_RELAY_EVENTS) {
@@ -614,6 +736,12 @@ static bool mouseHookHandler(WPARAM wParam, int32_t x, int32_t y, int32_t data)
       // relay the event
       PostThreadMessage(g_threadID, DESKFLOW_MSG_MOUSE_MOVE, x, y);
 
+      // In edge-click mode, let the cursor visibly dock and slide along the edge
+      // rather than eating jump-zone motion events.
+      if (g_switchOnEdgeClick.load(std::memory_order_acquire)) {
+        return false;
+      }
+
       // if inside and not bogus then eat the event
       return inside && !bogus;
     }
@@ -663,8 +791,9 @@ EHookResult MSWindowsHook::install()
   std::memset(g_lastChars, 0, sizeof(g_lastChars));
   std::memset(g_lastNoAltGr, 0, sizeof(g_lastNoAltGr));
 
-  // reset fake input flag
+  // reset fake input and edge-click swallow flags
   g_fakeServerInput = false;
+  g_swallowedEdgeButtons = 0;
 
   // install low-level hooks.  we require that they both get installed.
   g_mouseLL = SetWindowsHookEx(WH_MOUSE_LL, &mouseLLHook, nullptr, 0);

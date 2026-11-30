@@ -1,8 +1,8 @@
 # Server 端边缘吸附 + 点击切屏技术方案（Edge-Click Switch）
 
-> **状态**：草案 / 调研留存  
+> **状态**：v1 具体设计 & 落地实现  
 > **分支**：`feat/edge-click-switch`  
-> **适用范围**：Deskflow Server（`Server -> Client` 切屏方向）
+> **适用范围**：Deskflow Server（`Server -> Client` 切屏方向）；v1 重点打通 **Windows Server + macOS Client** 实机闭环（客户端零改动，100% 协议兼容）
 
 ---
 
@@ -298,3 +298,46 @@ static const OptionID kOptionComputerSwitchOnEdgeClick = OPTION_CODE("SSEC");
 * 从 Client 滑回 Server：确认自动滑回无卡顿。
 * 在 Server 端拖拽最大化窗口到边缘：确认不误切。
 * 在 Server 端右上角关闭按钮（开启死角）：确认可正常关闭窗口不切屏。
+
+---
+
+## 9. v1 落地详细设计（Windows Server + macOS Client 专版）
+
+针对当前实际部署形态（**Windows 作为 Server，macOS 作为 Client**），v1 聚焦打通 **Server 核心状态机 + 配置/GUI + Windows 钩子拦截闭环 + 单元测试**（同时预留 macOS Server 的 `OSXComputer` 拦截支持）：
+
+### 9.1 为什么 macOS Client 无需任何修改
+* Edge-Click Switch 的全部决策、吸附态管理、点击拦截和配对 `ButtonUp` 吞并都在 **Server 侧**完成。
+* 触发切屏后，Server 仍发送标准的 `kMsgCEnter` / `kMsgDMouseMove` 等消息，网络协议零变更，**现有 macOS 客户端可直接配合使用**；且从 macOS 滑回 Windows 时沿用 `onMouseMoveSecondary()` 原逻辑，自动平滑切回。
+
+### 9.2 平台层桥接接口（`IPrimaryComputer` / `Computer` / `PrimaryClient`）
+在 `IPrimaryComputer` 中新增两个带默认空实现的虚方法（不破坏其他平台编译）：
+
+```cpp
+// 通知平台层是否启用了“边缘点击切屏”模式
+virtual void setSwitchOnEdgeClick(bool enabled) {}
+
+// 通知平台层当前是否处于吸附态、吸附的边缘方向掩码（DirectionMask）及脱离容差像素
+virtual void setEdgeClickArmed(bool armed, uint32_t armedSides = 0, int32_t detachThreshold = 1) {}
+```
+
+调用链路：`Server` -> `PrimaryClient` -> `deskflow::Computer` -> `IPlatformComputer`（`MSWindowsComputer` / `OSXComputer`）。
+
+### 9.3 关键细节与 Windows 实机避坑设计
+
+1. **解决 `WM_MOUSEMOVE` 被吞导致光标无法贴边滑动的问题**：
+   * 原版 `MSWindowsHook::mouseHookHandler()` 在 `kHOOK_WATCH_JUMP_ZONE` 模式下，当鼠标进入 1px Jump Zone 且 `!bogus` 时返回 `true`（吃掉 `WM_MOUSEMOVE`）。在原版自动切屏模式下无感知，但在边缘点击模式下会导致系统光标停在距边缘 1px 处，既无法沿边缘平滑移动，又会导致点击坐标落在 Jump Zone 外。
+   * **v1 方案**：通过 `setSwitchOnEdgeClick(true)` 同步到 `MSWindowsHook` 的原子标志 `g_switchOnEdgeClick`。当该标志为 `true` 时，`WM_MOUSEMOVE` 始终上报 `DESKFLOW_MSG_MOUSE_MOVE` 并返回 `false`，让光标自然停靠并可沿屏幕边缘顺滑移动。
+2. **脱离容差（`kEdgeClickDetachThreshold = 4px`）与防手抖**：
+   * **进入吸附**：光标进入标准 Jump Zone（Windows 上为 `1px`，如右侧 `x == width - 1`）且目标方向有已连接 Client、未在死角、未锁屏、未按住鼠标按键。
+   * **保持/脱离吸附**：进入吸附后允许最多 `3px` 反向微抖（避免点击瞬间手抖 1~2px 误触本机滚动条）；一旦光标背离吸附边缘达到 `>= 4px`（`noSwitch` 检测），立即解除吸附并通知钩子放行点击。
+3. **双线程竞态消除（钩子线程 vs 主线程）**：
+   * `MSWindowsHook` 使用 `std::atomic` 维护 `g_edgeClickArmed`、`g_edgeClickArmedSides`、`g_edgeClickDetachThreshold`。
+   * 仅当 `g_mode == kHOOK_WATCH_JUMP_ZONE`、收到左键/右键按下、`g_edgeClickArmed == true` **且** 当前点击物理坐标仍在 `g_edgeClickArmedSides` 的 `detachThreshold` 范围内时，钩子才返回 `true` 吞掉事件并记录 `g_swallowedEdgeButtons` 掩码。
+   * 即使主线程尚未消费最新的移离边缘消息，只要点击发生时物理坐标已离开边缘（`>= 4px`），钩子不会误吞点击；且由于 `WM_MOUSEMOVE` 先于 `WM_LBUTTONDOWN` 入队，主线程亦会先解除吸附再处理点击，双线程行为严格一致。
+4. **配对 `ButtonUp` 双保险（防止 Client 收到孤立抬起或 Windows 按钮状态卡死）**：
+   * **钩子侧**：若按下被边缘吸附吞掉，记录 `g_swallowedEdgeButtons`；若抬起发生在 `g_mode` 切换为 `kHOOK_RELAY_EVENTS` 之前，钩子也会将其吞掉（不穿透给 Windows 应用），但依然上报 `DESKFLOW_MSG_MOUSE_BUTTON` 以同步状态。
+   * **`MSWindowsComputer::warpCursor()` 侧**：切屏触发 `leave()` 时 `warpCursor()` 会清空排队中的输入消息。若极快点击导致配对的 `DESKFLOW_MSG_MOUSE_BUTTON(UP)` 在 `PeekMessage` 循环中被冲掉，我们在清空循环中顺带更新 `m_buttons[button]`，防止 `isAnyMouseButtonDown()` 永久误报“左键仍被按下”。
+   * **`Server` 侧**：按下即切屏并记录 `m_swallowButtonUp = id`；后续 `onMouseUp(id)` 匹配时吞掉并清零；若因 `warpCursor` 丢弃导致该 `Up` 未到达，则下一次 `onMouseDown(id)`、切回 `m_primaryClient` 或 `forceLeaveClient()` 会自动清零 `m_swallowButtonUp`，绝不会误吞 macOS 上的下一次正常点击。
+5. **屏幕角落双轴判定保护**：
+   * 当光标位于角落（如右上角同时命中 `Right` 与 `Top`），若 `Right` 有邻居而 `Top` 无邻居，在 `onMouseMovePrimary()` 中遇到首个可吸附方向即锁定并跳出循环，避免第二方向“无邻居”把刚建立的吸附态清空；若命中死角（`SwitchCorners`）则统一拒绝吸附并清空状态。
+
